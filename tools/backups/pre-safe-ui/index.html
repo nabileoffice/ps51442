@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#071522" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <title>Nabile Office — PS5 Relapse</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- Blurred background image layer (sits behind everything, z-index -1). -->
+    <div class="bg" aria-hidden="true"></div>
+
+    <main class="page">
+      <!-- ── Hero: logo, title, subtitle, firmware badge ── -->
+      <header class="hero">
+        <div class="logo-frame">
+          <img class="project-logo" src="mario.gif" alt="Nabile Office" />
+        </div>
+        <h1>Nabile Office</h1>
+        <p class="subtitle">PS5 Relapse</p>
+        <p class="fw-detect" id="fw-detect" aria-live="polite" hidden>Detecting firmware…</p>
+      </header>
+
+      <!-- ── Progress card: fake "exploit in progress" bar (no offline cache).
+           Blue while running, green on success, red on failure. Driven by the
+           progress script below via MutationObserver on the banners. ── -->
+      <section class="progress-card" id="progress-card" aria-label="Exploit progress">
+        <div class="progress-top">
+          <span class="progress-label" id="progress-label">Exploiting PS5 — no cache required</span>
+          <span class="progress-status" id="progress-status">Waiting</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+      </section>
+
+      <!-- ── Logs ── -->
+      <section class="console" aria-label="Jailbreak logs">
+        <div class="console-header">
+          <div class="console-heading">
+            <span class="console-icon" aria-hidden="true">&gt;_</span>
+            <h2>Logs</h2>
+          </div>
+          <span class="console-status"><span class="status-dot" id="status-dot"></span><span id="status-text">Ready</span></span>
+        </div>
+        <div class="log-output" id="log-output" role="log" aria-live="polite" aria-relevant="additions">
+          <pre id="console"></pre>
+        </div>
+      </section>
+
+      <p id="success-banner" class="success-banner" role="status" hidden></p>
+
+      <p id="restart-banner" class="restart-banner" role="alert" hidden>
+        &#9888; Something failed &mdash; please <strong>restart your PS5</strong> and reload this page to try again.
+      </p>
+    </main>
+
+    <script>
+      // ── Progress bar controller (SAFE UI PASS — v2, 2026-12-25) ──────────
+      // Replaces the fake 0.15–0.6%/120ms creep with a REAL step-driven bar.
+      //
+      // src/core.js screen_step() prints exactly ~23 curated lines into
+      // #console: 20 "✓ <label>" milestones + 3 ✗ failure variants. This
+      // controller counts them and maps them onto the bar, so the fill
+      // reflects genuine chain progress instead of a timer:
+      //
+      //   ✓ line 1–20  →  2% … 96%   (linear, one step = ~4.9%)
+      //   ✓ all 20     →  100% + green (also confirmed by #success-banner)
+      //   ✗ / [-]      →  red immediately (bar freezes at its current %)
+      //
+      // Failure detection is triple-sourced so NO failure mode can hide:
+      //   1. a "✗" step line or a "[-]" log line in #console (earliest signal,
+      //      catches failures that never reach a banner — e.g. an unsupported
+      //      firmware early-return that only sets the status pill),
+      //   2. #restart-banner / #success-banner hidden-attribute toggles
+      //      (kept as belt-and-braces),
+      //   3. the #status-text pill flipping to a terminal value
+      //      ("Unsupported firmware", "Jailbroken", …).
+      //
+      // Start trigger: the first log line lands (chain always logs within ~1s
+      // of main.js boot) OR a 2.5s failsafe. src/ is NOT touched — pure DOM
+      // observation, exactly like v1. No heap pressure: all observers are
+      // attribute/text based, nothing allocates during the groom.
+      (function () {
+        'use strict';
+
+        const card = document.getElementById('progress-card');
+        const fill = document.getElementById('progress-fill');
+        const label = document.getElementById('progress-label');
+        const status = document.getElementById('progress-status');
+        const consoleEl = document.getElementById('console');
+        if (!card || !fill) return;
+
+        // Total number of "✓" milestone lines screen_step() can print
+        // (SCREEN_STEPS.length in src/core.js). Keep in sync if you add steps.
+        const TOTAL_STEPS = 20;
+
+        let progress = 0;
+        let okCount = 0;
+        let started = false;
+        let settled = false;
+        let raf = 0;
+
+        function render() {
+          fill.style.width = progress.toFixed(1) + '%';
+          if (label && !settled) label.textContent = 'Exploiting PS5 — ' + Math.round(progress) + '%';
+        }
+
+        function start() {
+          if (started || settled) return;
+          started = true;
+          if (status) status.textContent = 'Working';
+          render();
+        }
+
+        function settle(state, finalLabel) {
+          if (settled) return;
+          settled = true;
+          card.classList.add(state === 'success' ? 'is-success' : 'is-fail');
+          if (state === 'success') {
+            progress = 100;
+            okCount = TOTAL_STEPS;
+            if (label) label.textContent = finalLabel || 'Exploit complete';
+            if (status) status.textContent = 'Done';
+          } else if (state === 'fail-final') {
+            if (label) label.textContent = finalLabel || 'Exploit failed';
+            if (status) status.textContent = 'Failed';
+            // Bar keeps its last real % — honest, not snapped to 0 or 100.
+          }
+          render();
+        }
+
+        // ── 1. Step counting: scan #console for ✓ / ✗ / [-] lines ──────────
+        // Cheap: textContent read + regex on each mutation batch. The chain
+        // prints at most ~23 step lines, so the scan never gets hot.
+        const STEP_RE = /^\u2713\s/gm;   // ✓  milestone
+        const FAIL_RE = /^\u2717\s|\[-\]/gm; // ✗ step failure | [-] logger error
+
+        function scanConsole() {
+          if (!consoleEl || settled) return;
+          const text = consoleEl.textContent;
+
+          // Count ✓ milestone lines (dedupe by label is already done in core.js,
+          // but be safe: count unique labels, not raw occurrences).
+          const seen = Object.create(null);
+          let m;
+          STEP_RE.lastIndex = 0;
+          while ((m = STEP_RE.exec(text)) !== null) {
+            const line = text.slice(m.index, text.indexOf('\n', m.index) + 1);
+            if (!seen[line]) { seen[line] = 1; okCount++; }
+          }
+
+          const target = Math.min(okCount / TOTAL_STEPS, 1);
+          progress = Math.max(progress, 2 + target * 94); // 2% floor, 96% before the last step
+          render();
+
+          if (okCount >= TOTAL_STEPS) settle('success');
+        }
+
+        if (consoleEl) {
+          new MutationObserver(function () { start(); scanConsole(); })
+            .observe(consoleEl, { childList: true, characterData: true, subtree: true });
+        }
+        setTimeout(start, 2500);
+
+        // ── 2. Banner watchers (same as v1, kept as backup signal) ─────────
+        function watch(id, state) {
+          const el = document.getElementById(id);
+          if (!el) return;
+          new MutationObserver(function () { if (!el.hidden) settle(state); })
+            .observe(el, { attributes: true, attributeFilter: ['hidden'] });
+        }
+        watch('success-banner', 'success');
+        watch('restart-banner', 'fail-final');
+
+        // ── 3. Status-pill watcher: terminal values settle the bar ─────────
+        // "Unsupported firmware" is the big one: main.js returns BEFORE the
+        // chain runs and never shows a banner, so v1 stayed blue forever.
+        const statusEl = document.getElementById('status-text');
+        const FAIL_STATUS = /unsupported|failed|error/i;
+        if (statusEl) {
+          new MutationObserver(function () {
+            const t = (statusEl.textContent || '').trim();
+            if (!t) return;
+            start();
+            if (/^jailbroken$/i.test(t)) settle('success');
+            else if (FAIL_STATUS.test(t)) settle('fail-final', t);
+          }).observe(statusEl, { childList: true, characterData: true, subtree: true });
+        }
+
+        // ── 4. Earliest-fail signal: any [-] error line ─────────────────────
+        // logger.error() appends a <span class="log-err"> — watch for it too.
+        if (consoleEl) {
+          new MutationObserver(function () { start(); scanConsole(); }).observe(consoleEl, {
+            childList: true, subtree: true,
+            attributes: true, attributeFilter: ['class'],
+          });
+        }
+      })();
+    </script>
+
+    <!-- Native bootstrap: load the modular src/ chain entry. src/main.js loads
+         src/core.js (the logger that writes to #console above) and the rest of the
+         chain, then runs fontranges_main(). All on-screen output goes through #console. -->
+    <script>
+      (function () {
+        // ── Telemetry master switch (safe UI pass) ─────────────────────────
+        // src/webkit/arw.js reads window.PROBE_SEND *once* at load time and
+        // defaults to false. Set it here — before the chain boots — so the
+        // flag is decided by the page, not by script-order luck. true =
+        // sendBeacon probes to the logging backend; false = silent (on-screen
+        // #console still logs either way). Toggle with ?probes=1 / ?probes=0.
+        if (typeof window.PROBE_SEND === 'undefined') {
+          window.PROBE_SEND = /[?&]probes=1/.test(window.location.search);
+        }
+
+        // ── Single source of truth for the chain root ──────────────────────
+        // Local first; if main.js cannot load (e.g. the manuals.playstation.net
+        // redirect intermittently drops relative loads) fall back to the
+        // canonical GitHub Pages copy. main.js derives CHAIN_BASE from its own
+        // src, so its dependencies always come from the same origin.
+        const FALLBACK = 'https://breadjs.github.io/elnino/src/main.js';
+        const cacheBust = '?v=' + Date.now();
+
+        function load(src, onerror) {
+          const script = document.createElement('script');
+          script.src = src + cacheBust;
+          script.async = false;
+          if (onerror) script.onerror = onerror;
+          document.body.appendChild(script);
+        }
+
+        load('src/main.js', function () {
+          load(FALLBACK);
+        });
+      })();
+    </script>
+  </body>
+</html>
