@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#071522" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <title>Nabile Office — PS5 Relapse</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <!-- Blurred background image layer (sits behind everything, z-index -1). -->
+    <div class="bg" aria-hidden="true"></div>
+
+    <main class="page">
+      <!-- ── Hero: logo, title, subtitle, firmware badge ── -->
+      <header class="hero">
+        <div class="logo-frame">
+          <img class="project-logo" src="mario.gif" alt="Nabile Office" />
+        </div>
+        <h1>Nabile Office</h1>
+        <p class="subtitle">PS5 Relapse</p>
+        <p class="fw-detect" id="fw-detect" aria-live="polite" hidden>Detecting firmware…</p>
+      </header>
+
+      <!-- ── Progress card: fake "exploit in progress" bar (no offline cache).
+           Blue while running, green on success, red on failure. Driven by the
+           progress script below via MutationObserver on the banners. ── -->
+      <section class="progress-card" id="progress-card" aria-label="Exploit progress">
+        <div class="progress-top">
+          <span class="progress-label" id="progress-label">Exploiting PS5 — no cache required</span>
+          <span class="progress-status" id="progress-status">Waiting</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+      </section>
+
+      <!-- ── Logs ── -->
+      <section class="console" aria-label="Jailbreak logs">
+        <div class="console-header">
+          <div class="console-heading">
+            <span class="console-icon" aria-hidden="true">&gt;_</span>
+            <h2>Logs</h2>
+          </div>
+          <span class="console-status"><span class="status-dot" id="status-dot"></span><span id="status-text">Ready</span></span>
+        </div>
+        <div class="log-output" id="log-output" role="log" aria-live="polite" aria-relevant="additions">
+          <pre id="console"></pre>
+        </div>
+      </section>
+
+      <p id="success-banner" class="success-banner" role="status" hidden></p>
+
+      <p id="restart-banner" class="restart-banner" role="alert" hidden>
+        &#9888; Something failed &mdash; please <strong>restart your PS5</strong> and reload this page to try again.
+      </p>
+    </main>
+
+    <script>
+      // ── Progress bar controller ──────────────────────────────────────────
+      // There is no offline cache, so instead of a download bar this one shows
+      // the exploit "working": it eases up to ~92% while the chain runs, then
+      // snaps to 100% + green when #success-banner appears, or turns red when
+      // #restart-banner appears. Purely DOM observation — src/ is untouched.
+      (function () {
+        const card = document.getElementById('progress-card');
+        const fill = document.getElementById('progress-fill');
+        const label = document.getElementById('progress-label');
+        const status = document.getElementById('progress-status');
+        if (!card || !fill) return;
+
+        let progress = 0;
+        let timer = null;
+        let settled = false;
+
+        function start() {
+          if (timer || settled) return;
+          status.textContent = 'Working';
+          timer = setInterval(function () {
+            // Diminishing steps so it creeps toward ~92% like a real exploit.
+            const room = 92 - progress;
+            progress += Math.max(0.15, room * 0.02) + Math.random() * 0.6;
+            if (progress > 92) progress = 92;
+            fill.style.width = progress + '%';
+          }, 120);
+        }
+
+        function settle(state) {
+          if (settled) return;
+          settled = true;
+          clearInterval(timer);
+          timer = null;
+          card.classList.add(state === 'success' ? 'is-success' : 'is-fail');
+          if (state === 'success') {
+            progress = 100;
+            label.textContent = 'Exploit complete';
+            status.textContent = 'Done';
+          } else {
+            label.textContent = 'Exploit failed';
+            status.textContent = 'Failed';
+          }
+          fill.style.width = progress + '%';
+        }
+
+        // Start as soon as the first log line lands (or right away if the
+        // console never fills — the chain always logs something quickly).
+        const consoleEl = document.getElementById('console');
+        if (consoleEl) {
+          new MutationObserver(function (muts, obs) {
+            if (consoleEl.textContent.trim()) { start(); obs.disconnect(); }
+          }).observe(consoleEl, { childList: true, characterData: true, subtree: true });
+        }
+        setTimeout(start, 2500);
+
+        // Watch the banners src/core.js + src/main.js toggle.
+        function watch(id, state) {
+          const el = document.getElementById(id);
+          if (!el) return;
+          new MutationObserver(function () { if (!el.hidden) settle(state); })
+            .observe(el, { attributes: true, attributeFilter: ['hidden'] });
+        }
+        watch('success-banner', 'success');
+        watch('restart-banner', 'fail');
+      })();
+    </script>
+
+    <!-- Native bootstrap: load the modular src/ chain entry. src/main.js loads
+         src/core.js (the logger that writes to #console above) and the rest of the
+         chain, then runs fontranges_main(). All on-screen output goes through #console. -->
+    <script>
+      (function () {
+        // Primary: the src/main.js next to this page. On some hosts (e.g. the
+        // manuals.playstation.net redirect) that relative load intermittently
+        // fails, so fall back to the canonical GitHub Pages copy.
+        const FALLBACK = 'https://breadjs.github.io/elnino/src/main.js';
+        const cacheBust = '?v=' + Date.now();
+
+        function load(src, onerror) {
+          const script = document.createElement('script');
+          script.src = src + cacheBust;
+          script.async = false;
+          if (onerror) script.onerror = onerror;
+          document.body.appendChild(script);
+        }
+
+        load('src/main.js', function () {
+          load(FALLBACK);
+        });
+      })();
+    </script>
+  </body>
+</html>
